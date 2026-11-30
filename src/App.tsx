@@ -10,7 +10,7 @@ import {
   AlertTriangle, Settings, Save, Palette, Boxes,
   Lock, Unlock, LogOut, ShieldCheck, Smartphone, Laptop, Tablet, Globe, Copy,
   Volume2, VolumeX, Megaphone, MessageCircle, Loader2, Mail, Bell,
-  FileText, Download, Calendar, Receipt
+  FileText, Download, Calendar, Receipt, Check, X
 } from 'lucide-react';
 import { useReactToPrint } from 'react-to-print';
 
@@ -258,6 +258,30 @@ export default function App() {
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
   const invoicePrintRef = useRef<HTMLDivElement>(null);
+  const ordersTopScrollRef = useRef<HTMLDivElement>(null);
+  const ordersTableScrollRef = useRef<HTMLDivElement>(null);
+  const ordersTableRef = useRef<HTMLTableElement>(null);
+  const isSyncingOrdersScrollRef = useRef<'top' | 'table' | null>(null);
+  const [ordersTableScrollWidth, setOrdersTableScrollWidth] = useState<number>(0);
+
+  useEffect(() => {
+    const tableEl = ordersTableRef.current;
+    if (!tableEl) return;
+
+    const updateWidth = () => {
+      setOrdersTableScrollWidth(tableEl.scrollWidth);
+    };
+
+    updateWidth();
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(tableEl);
+    window.addEventListener('resize', updateWidth);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', updateWidth);
+    };
+  }, [orders, filterStatus, hideCancelled, searchQuery]);
 
   const handlePrintInvoice = useReactToPrint({
     contentRef: invoicePrintRef,
@@ -423,6 +447,11 @@ export default function App() {
   const [sendingCourierId, setSendingCourierId] = useState<string | null>(null);
   const [trackingCourierId, setTrackingCourierId] = useState<string | null>(null);
   const [fetchingBalance, setFetchingBalance] = useState<boolean>(false);
+
+  // Order Total Price Edit States
+  const [editingPriceOrderId, setEditingPriceOrderId] = useState<string | null>(null);
+  const [editingPriceValue, setEditingPriceValue] = useState<string>('');
+  const [savingPriceId, setSavingPriceId] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -1283,6 +1312,58 @@ export default function App() {
       }
     } catch {
       showToast('স্ট্যাটাস লোকালি আপডেট করা হয়েছে।');
+    }
+  };
+
+  // Handle Order Total COD Price Edit
+  const handleStartEditPrice = (order: Order) => {
+    setEditingPriceOrderId(order._id);
+    setEditingPriceValue(String(order.totalAmount ?? 0));
+  };
+
+  const handleCancelEditPrice = () => {
+    setEditingPriceOrderId(null);
+    setEditingPriceValue('');
+  };
+
+  const handleSaveOrderPrice = async (orderId: string) => {
+    const parsed = Number(editingPriceValue);
+    if (editingPriceValue.trim() === '' || !Number.isFinite(parsed) || parsed < 0) {
+      showToast('❌ অনুগ্রহ করে সঠিক মূল্য লিখুন (০ বা তার বেশি)।');
+      return;
+    }
+
+    const newAmount = Math.round(parsed);
+    setSavingPriceId(orderId);
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/orders/${orderId}/price`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ totalAmount: newAmount }),
+      });
+      const data = await res.json();
+
+      if (res.ok && data.success) {
+        setOrders((prev) =>
+          prev.map((ord) => (ord._id === orderId ? { ...ord, totalAmount: newAmount } : ord))
+        );
+        if (selectedOrder && selectedOrder._id === orderId) {
+          setSelectedOrder((prev) => (prev ? { ...prev, totalAmount: newAmount } : prev));
+        }
+        if (invoiceOrder && invoiceOrder._id === orderId) {
+          setInvoiceOrder((prev) => (prev ? { ...prev, totalAmount: newAmount } : prev));
+        }
+        setEditingPriceOrderId(null);
+        setEditingPriceValue('');
+        showToast(`✅ মোট মূল্য ৳${newAmount} আপডেট হয়েছে!`);
+      } else {
+        showToast(`❌ ${data.message || 'মূল্য আপডেট করতে ব্যর্থ হয়েছে।'}`);
+      }
+    } catch (err: any) {
+      showToast('❌ সার্ভারের সাথে সংযোগ করতে সমস্যা হয়েছে: ' + (err.message || 'Error'));
+    } finally {
+      setSavingPriceId(null);
     }
   };
 
@@ -2885,8 +2966,39 @@ export default function App() {
 
             {/* Orders Table */}
             <div className="card bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="table table-zebra w-full text-left text-sm">
+              {/* Top Synchronized Horizontal Scrollbar */}
+              <div
+                ref={ordersTopScrollRef}
+                onScroll={() => {
+                  if (isSyncingOrdersScrollRef.current === 'table') {
+                    isSyncingOrdersScrollRef.current = null;
+                    return;
+                  }
+                  if (ordersTableScrollRef.current && ordersTopScrollRef.current) {
+                    isSyncingOrdersScrollRef.current = 'top';
+                    ordersTableScrollRef.current.scrollLeft = ordersTopScrollRef.current.scrollLeft;
+                  }
+                }}
+                className="overflow-x-auto overflow-y-hidden orders-table-scroll border-b border-slate-200 bg-slate-50"
+              >
+                <div style={{ width: ordersTableScrollWidth || '100%', height: '1px' }} />
+              </div>
+
+              <div
+                ref={ordersTableScrollRef}
+                onScroll={() => {
+                  if (isSyncingOrdersScrollRef.current === 'top') {
+                    isSyncingOrdersScrollRef.current = null;
+                    return;
+                  }
+                  if (ordersTopScrollRef.current && ordersTableScrollRef.current) {
+                    isSyncingOrdersScrollRef.current = 'table';
+                    ordersTopScrollRef.current.scrollLeft = ordersTableScrollRef.current.scrollLeft;
+                  }
+                }}
+                className="overflow-x-auto orders-table-scroll"
+              >
+                <table ref={ordersTableRef} className="table table-zebra w-full text-left text-sm">
                   <thead className="bg-slate-100 text-slate-700 uppercase text-xs">
                     <tr>
                       <th>অর্ডার তারিখ ও নং</th>
@@ -2894,10 +3006,10 @@ export default function App() {
                       <th>ডেলিভারি ঠিকানা ও আইপি</th>
                       <th>পণ্য ও ভেরিয়েন্ট</th>
                       <th>মোট টাকা (COD)</th>
-                      <th>কুরিয়ার (Steadfast)</th>
                       <th>স্ট্যাটাস</th>
                       <th>স্ট্যাটাস পরিবর্তন</th>
-                      <th className="text-right">অ্যাকশন</th>
+                      <th>অ্যাকশন</th>
+                      <th>কুরিয়ার (Steadfast)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -3031,10 +3143,126 @@ export default function App() {
                             </div>
                           </td>
 
-                          {/* Total COD Amount */}
+                          {/* Total COD Amount (Inline Editable) */}
                           <td>
-                            <div className="font-bold text-emerald-700">৳{order.totalAmount}</div>
+                            {editingPriceOrderId === order._id ? (
+                              <div className="flex items-center gap-1">
+                                <div className="relative flex items-center">
+                                  <span className="text-xs font-bold text-slate-500 mr-0.5">৳</span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="1"
+                                    value={editingPriceValue}
+                                    onChange={(e) => setEditingPriceValue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        handleSaveOrderPrice(order._id);
+                                      } else if (e.key === 'Escape') {
+                                        handleCancelEditPrice();
+                                      }
+                                    }}
+                                    autoFocus
+                                    className="input input-bordered input-xs w-20 bg-white font-bold text-emerald-700 px-1.5 rounded-md"
+                                    aria-label="Edit total price"
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveOrderPrice(order._id)}
+                                  disabled={savingPriceId === order._id}
+                                  className="btn btn-xs btn-square bg-emerald-600 hover:bg-emerald-700 text-white border-0 rounded-md"
+                                  title="মূল্য সেভ করুন"
+                                >
+                                  {savingPriceId === order._id ? (
+                                    <span className="loading loading-spinner loading-xs"></span>
+                                  ) : (
+                                    <Check size={12} />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleCancelEditPrice}
+                                  disabled={savingPriceId === order._id}
+                                  className="btn btn-xs btn-square btn-ghost text-slate-500 hover:text-rose-600 rounded-md"
+                                  title="বাতিল করুন"
+                                >
+                                  <X size={12} />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5 group">
+                                <div className="font-bold text-emerald-700">৳{order.totalAmount}</div>
+                                {!(order.courier?.consignmentId || order.courier?.trackingCode) &&
+                                  order.orderStatus?.toLowerCase() !== 'cancelled' &&
+                                  order.orderStatus?.toLowerCase() !== 'delivered' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditPrice(order)}
+                                    className="btn btn-ghost btn-xs btn-circle h-5 w-5 min-h-0 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 transition-colors"
+                                    title="কুরিয়ারে পাঠানোর আগে মোট মূল্য পরিবর্তন করুন"
+                                    aria-label="Edit total price"
+                                  >
+                                    <Edit3 size={11} />
+                                  </button>
+                                )}
+                              </div>
+                            )}
                             <div className="text-[11px] text-slate-400">ক্যাশ অন ডেলিভারি</div>
+                          </td>
+
+                          {/* Status Badge */}
+                          <td>{getStatusBadge(order.orderStatus)}</td>
+
+                          {/* Status Changer Dropdown */}
+                          <td>
+                            <select
+                              value={order.orderStatus}
+                              onChange={(e) => handleStatusChange(order._id, e.target.value as any)}
+                              className="select select-bordered select-xs w-28 bg-slate-50 font-medium rounded-lg"
+                            >
+                              <option value="Pending">Pending</option>
+                              <option value="Confirmed">Confirmed</option>
+                              <option value="Processing">Processing</option>
+                              <option value="Shipped">Shipped</option>
+                              <option value="Delivered">Delivered</option>
+                              <option value="Cancelled">Cancelled</option>
+                            </select>
+                          </td>
+
+                          {/* Action Buttons: View, Invoice, Copy Courier, Delete */}
+                          <td>
+                            <div className="flex items-center justify-start gap-1">
+                              <button
+                                onClick={() => setSelectedOrder(order)}
+                                className="btn btn-xs btn-ghost btn-circle text-slate-600 hover:text-slate-900"
+                                title="গ্রাহকের পূর্ণ তথ্য ও অর্ডার ডিটেইলস"
+                              >
+                                <Eye size={14} />
+                              </button>
+                              <button
+                                onClick={() => copyCourierText(order)}
+                                className="btn btn-xs btn-ghost btn-circle text-blue-600 hover:text-blue-800"
+                                title="কুরিয়ার টেক্সট কপি করুন"
+                              >
+                                <Copy size={13} />
+                              </button>
+                              <button
+                                onClick={() => setInvoiceOrder(order)}
+                                className="btn btn-xs btn-ghost btn-circle text-emerald-600 hover:text-emerald-800"
+                                title="ইনভয়েস প্রিন্ট"
+                              >
+                                <Printer size={14} />
+                              </button>
+                              <button
+                                onClick={() => setOrderToDelete(order)}
+                                className="btn btn-xs btn-ghost btn-circle text-red-500 hover:text-red-700 hover:bg-red-50"
+                                title="অর্ডার ড্যাশবোর্ড থেকে মুছুন"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
                           </td>
 
                           {/* Courier Dispatch & Tracking (Steadfast) */}
@@ -3125,59 +3353,6 @@ export default function App() {
                                 )}
                               </button>
                             )}
-                          </td>
-
-                          {/* Status Badge */}
-                          <td>{getStatusBadge(order.orderStatus)}</td>
-
-                          {/* Status Changer Dropdown */}
-                          <td>
-                            <select
-                              value={order.orderStatus}
-                              onChange={(e) => handleStatusChange(order._id, e.target.value as any)}
-                              className="select select-bordered select-xs w-28 bg-slate-50 font-medium rounded-lg"
-                            >
-                              <option value="Pending">Pending</option>
-                              <option value="Confirmed">Confirmed</option>
-                              <option value="Processing">Processing</option>
-                              <option value="Shipped">Shipped</option>
-                              <option value="Delivered">Delivered</option>
-                              <option value="Cancelled">Cancelled</option>
-                            </select>
-                          </td>
-
-                          {/* Action Buttons: View, Invoice, Copy Courier, Delete */}
-                          <td className="text-right">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                onClick={() => setSelectedOrder(order)}
-                                className="btn btn-xs btn-ghost btn-circle text-slate-600 hover:text-slate-900"
-                                title="গ্রাহকের পূর্ণ তথ্য ও অর্ডার ডিটেইলস"
-                              >
-                                <Eye size={14} />
-                              </button>
-                              <button
-                                onClick={() => copyCourierText(order)}
-                                className="btn btn-xs btn-ghost btn-circle text-blue-600 hover:text-blue-800"
-                                title="কুরিয়ার টেক্সট কপি করুন"
-                              >
-                                <Copy size={13} />
-                              </button>
-                              <button
-                                onClick={() => setInvoiceOrder(order)}
-                                className="btn btn-xs btn-ghost btn-circle text-emerald-600 hover:text-emerald-800"
-                                title="ইনভয়েস প্রিন্ট"
-                              >
-                                <Printer size={14} />
-                              </button>
-                              <button
-                                onClick={() => setOrderToDelete(order)}
-                                className="btn btn-xs btn-ghost btn-circle text-red-500 hover:text-red-700 hover:bg-red-50"
-                                title="অর্ডার ড্যাশবোর্ড থেকে মুছুন"
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
                           </td>
                         </tr>
                       );
@@ -5999,9 +6174,68 @@ export default function App() {
                   <span>ডেলিভারি চার্জ</span>
                   <span>৳{selectedOrder.deliveryFee}</span>
                 </div>
-                <div className="flex justify-between font-bold text-base text-emerald-700 border-t border-slate-200 pt-1">
+                <div className="flex justify-between items-center font-bold text-base text-emerald-700 border-t border-slate-200 pt-2">
                   <span>মোট COD কালেকশন</span>
-                  <span>৳{selectedOrder.totalAmount}</span>
+                  {editingPriceOrderId === selectedOrder._id ? (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-sm text-slate-500">৳</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={editingPriceValue}
+                        onChange={(e) => setEditingPriceValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSaveOrderPrice(selectedOrder._id);
+                          } else if (e.key === 'Escape') {
+                            handleCancelEditPrice();
+                          }
+                        }}
+                        autoFocus
+                        className="input input-bordered input-xs w-24 bg-white font-bold text-emerald-700 px-2 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleSaveOrderPrice(selectedOrder._id)}
+                        disabled={savingPriceId === selectedOrder._id}
+                        className="btn btn-xs btn-square bg-emerald-600 hover:bg-emerald-700 text-white border-0 rounded-lg"
+                        title="মূল্য সেভ করুন"
+                      >
+                        {savingPriceId === selectedOrder._id ? (
+                          <span className="loading loading-spinner loading-xs"></span>
+                        ) : (
+                          <Check size={12} />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelEditPrice}
+                        disabled={savingPriceId === selectedOrder._id}
+                        className="btn btn-xs btn-square btn-ghost text-slate-500 hover:text-rose-600 rounded-lg"
+                        title="বাতিল করুন"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <span>৳{selectedOrder.totalAmount}</span>
+                      {!(selectedOrder.courier?.consignmentId || selectedOrder.courier?.trackingCode) &&
+                        selectedOrder.orderStatus?.toLowerCase() !== 'cancelled' &&
+                        selectedOrder.orderStatus?.toLowerCase() !== 'delivered' && (
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditPrice(selectedOrder)}
+                          className="btn btn-ghost btn-xs btn-circle h-6 w-6 min-h-0 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50"
+                          title="কুরিয়ারে পাঠানোর আগে মোট মূল্য পরিবর্তন করুন"
+                        >
+                          <Edit3 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
