@@ -2508,7 +2508,7 @@ export default function App() {
       {/* Toast Notification */}
       {toastMessage && (
         <div className="toast toast-top toast-end z-50">
-          <div className="alert alert-neutral text-white shadow-xl text-xs sm:text-sm font-semibold rounded-2xl flex items-center gap-2">
+          <div className="alert bg-slate-900 border border-slate-700 text-white shadow-xl text-xs sm:text-sm font-semibold rounded-2xl flex items-center gap-2">
             <Sparkles size={16} className="text-amber-400" />
             <span>{toastMessage}</span>
           </div>
